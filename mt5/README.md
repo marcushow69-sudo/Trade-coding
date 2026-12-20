@@ -51,3 +51,23 @@ Things to check against your own trading. Each is an input you can change:
 
 Run it on a **demo account** for a few weeks first, and compare its trades with the ones you would
 have taken by hand.
+
+---
+
+# BreakerEngulfing: second Expert Advisor (from your video)
+
+File: `BreakerEngulfing.mq5`. Install it the same way as above. Attach it to an **M1** chart; it reads M5 by itself.
+In the Strategy Tester use timeframe **M1** and **Every tick based on real ticks**.
+
+| Step | What the EA does | Setting |
+|---|---|---|
+| Break of structure | An M5 candle **closes** above the last M5 swing high (3 candles each side), or below the last swing low for sells. | `InpSwingStrength` |
+| Breaker zone | From the broken swing high (top) down to the lowest low between that swing and the breaking candle (bottom). | – |
+| New top | The highest high price makes after the break, before it pulls back to the zone. This is the take profit. | – |
+| Entry | After price touches the zone top, the first **M1 bullish engulfing** candle at the zone (body engulfs the previous red body). Bearish engulfing for sells. | `InpEntryWindowMin` |
+| Stop loss | **5 pips** ($0.50) beyond the zone. | `InpSLBufferPips`, `InpPipSize` |
+| 2R minimum | If the new top is less than **2R** away, the signal is skipped and the EA keeps watching for a better engulfing candle lower in the zone. | `InpMinRR` |
+| Cancel | An M5 close through the far side of the zone, or 1 day without a trade. One trade per zone. | `InpSetupMaxAgeBars` |
+| Risk | 1% of balance, one open trade at a time. | `InpRiskPercent`, `InpMaxOpenTrades` |
+
+Python version for backtesting: `python -m xauusd_ai.breaker_strategy --start 2025-11-01`.
