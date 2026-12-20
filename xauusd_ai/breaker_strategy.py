@@ -103,8 +103,16 @@ def _run_start(O, C, j, d):
     return j
 
 
-def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> BreakerResult:
+def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None,
+                         events: list | None = None) -> BreakerResult:
+    """Run the strategy. Pass a list as ``events`` to collect (time, message) lines like the EA's journal."""
     cfg = cfg or BreakerConfig()
+
+    def ev(ts, msg):
+        if events is not None:
+            events.append((pd.Timestamp(ts), msg))
+
+    side = {1: "BUY", -1: "SELL"}
     m5 = resample(m1, "5min")
     O5, H5, L5, C5 = (m5[k].to_numpy() for k in ("open", "high", "low", "close"))
     m5_ready = (m5.index + pd.Timedelta(minutes=5)).to_numpy()   # an M5 bar is known once it closes
@@ -136,6 +144,7 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
         p = pos
         pnl = (px - p["entry"]) * p["dir"] * p["lots"] * cfg.contract_size - cfg.commission_per_lot * p["lots"]
         balance += pnl
+        ev(t[i], f"  CLOSED {side[p['dir']]} at {px:.2f}: {reason}, {pnl / (p['risk'] * p['lots'] * cfg.contract_size):+.2f}R ({pnl:+,.2f})")
         trades.append(dict(direction=p["dir"], zone_time=p["zone_time"], zone_candle=p["zone_candle"], broken_level=round(p["broken_level"], 3), signal_time=p["signal_time"], entry_time=p["time"],
                            entry_price=round(p["entry"], 3), stop=round(p["sl"], 3), target=round(p["tp"], 3),
                            planned_rr=round(p["rr"], 2), zone_top=round(p["top"], 3),
@@ -161,6 +170,8 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                 rr = reward / risk if risk > 0 else -1
                 if risk <= 0 or rr < cfg.min_rr:
                     st["skipped_low_rr"] += 1           # keep the setup armed, wait for a better candle
+                    ev(t[i], f"  no trade: entry {entry:.2f}, stop {stop:.2f}, target {tp:.2f} gives only {rr:.2f}R "
+                             f"(need {cfg.min_rr:g}R). Still watching the zone")
                 else:
                     lots = np.floor(balance * cfg.risk_pct / 100 / (risk * cfg.contract_size) * 100) / 100
                     lots = min(lots, cfg.max_lots)
@@ -171,6 +182,8 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                                    zone_candle=m5.index[z.base] if z.base >= 0 else pd.NaT,
                                    broken_level=z.level)
                         setups.remove(z)                 # one trade per zone
+                        ev(t[i], f"  TRADE {side[d]} {lots:.2f} lots at {entry:.2f}, stop {stop:.2f}, target {tp:.2f} "
+                                 f"({rr:.2f}R), risk {cfg.risk_pct:g}% of balance")
 
         # ---- B) manage the open position on this bar (stop first)
         if pos is not None:
@@ -206,6 +219,10 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     if j is not None:
                         j0 = _run_start(O5, C5, j, 1) if cfg.zone_mode == "candles" else j
                         setups.append(_Setup(1, H5[j0:j + 1].max(), L5[j0:j + 1].min(), k, H5[k], base=j0, level=sh[0]))
+                if setups and setups[-1].created == k and setups[-1].dir == 1:
+                    z = setups[-1]
+                    ev(m5_ready[k], f"BUY SETUP: M5 candle {m5.index[k]:%H:%M} closed above the swing high {sh[0]:.2f}. "
+                                    f"Zone {z.bottom:.2f}-{z.top:.2f}, new top so far {z.target:.2f}")
                 sh = None
             if sl_ is not None and C5[k] < sl_[0]:
                 st["breaks"] += 1
@@ -216,14 +233,20 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     if j is not None:
                         j0 = _run_start(O5, C5, j, -1) if cfg.zone_mode == "candles" else j
                         setups.append(_Setup(-1, H5[j0:j + 1].max(), L5[j0:j + 1].min(), k, L5[k], base=j0, level=sl_[0]))
+                if setups and setups[-1].created == k and setups[-1].dir == -1:
+                    z = setups[-1]
+                    ev(m5_ready[k], f"SELL SETUP: M5 candle {m5.index[k]:%H:%M} closed below the swing low {sl_[0]:.2f}. "
+                                    f"Zone {z.bottom:.2f}-{z.top:.2f}, new bottom so far {z.target:.2f}")
                 sl_ = None
             # cancel / expire on M5 closes
             keep = []
             for z in setups:
                 if (z.dir == 1 and C5[k] < z.bottom) or (z.dir == -1 and C5[k] > z.top):
                     st["cancelled"] += 1
+                    ev(m5_ready[k], f"{side[z.dir]} zone {z.bottom:.2f}-{z.top:.2f} cancelled: M5 candle closed through the zone")
                 elif k - z.created > cfg.setup_max_age_m5:
                     st["expired"] += 1
+                    ev(m5_ready[k], f"{side[z.dir]} zone {z.bottom:.2f}-{z.top:.2f} cancelled: 1 day without a trade")
                 else:
                     keep.append(z)
             setups = keep
@@ -241,14 +264,18 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     if l[i] <= z.top:
                         z.armed, z.armed_at = True, i
                         st["armed"] += 1
+                        ev(t[i], f"{side[z.dir]} zone {z.bottom:.2f}-{z.top:.2f} touched by M1 candle {t[i]:%H:%M}. "
+                                 f"Waiting for an engulfing candle; target {z.target:.2f}")
                     else:
                         z.target = max(z.target, h[i])   # new top keeps extending until the pullback
                         continue
                 if (pending is None and pos is None and is_engulfing(o[i - 1], c[i - 1], o[i], c[i], 1)
                         and min(l[i], l[i - 1]) <= z.top and c[i] > z.bottom):
                     st["engulf_signals"] += 1
+                    ev(t[i], f"BUY engulfing M1 candle {t[i]:%H:%M} at zone {z.bottom:.2f}-{z.top:.2f}")
                     if trend is not None and trend[i] != 1:
                         st["h1_blocked"] += 1
+                        ev(t[i], "  no trade: H1 trend is " + {1: "UP", -1: "DOWN", 0: "unclear"}[int(trend[i])])
                     else:
                         pending = (z, i)
             else:
@@ -256,14 +283,18 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     if h[i] >= z.bottom:
                         z.armed, z.armed_at = True, i
                         st["armed"] += 1
+                        ev(t[i], f"{side[z.dir]} zone {z.bottom:.2f}-{z.top:.2f} touched by M1 candle {t[i]:%H:%M}. "
+                                 f"Waiting for an engulfing candle; target {z.target:.2f}")
                     else:
                         z.target = min(z.target, l[i])
                         continue
                 if (pending is None and pos is None and is_engulfing(o[i - 1], c[i - 1], o[i], c[i], -1)
                         and max(h[i], h[i - 1]) >= z.bottom and c[i] < z.top):
                     st["engulf_signals"] += 1
+                    ev(t[i], f"SELL engulfing M1 candle {t[i]:%H:%M} at zone {z.bottom:.2f}-{z.top:.2f}")
                     if trend is not None and trend[i] != -1:
                         st["h1_blocked"] += 1
+                        ev(t[i], "  no trade: H1 trend is " + {1: "UP", -1: "DOWN", 0: "unclear"}[int(trend[i])])
                     else:
                         pending = (z, i)
 
