@@ -12,6 +12,7 @@
 //| 6. SL 5 pips below the zone. TP = new top. Skip the signal if    |
 //|    reward < 2R (keep waiting for a better candle in the zone).   |
 //| 7. Setup cancelled on an M5 close below the zone or after 1 day. |
+//| 8. H1 filter: buy only if H1 makes HH+HL, sell only if LH+LL.    |
 //|    One trade per zone. No breakeven.                             |
 //|                                                                  |
 //| Python twin for backtesting: xauusd_ai/breaker_strategy.py       |
@@ -29,6 +30,13 @@ input ENUM_TIMEFRAMES InpEntryTF       = PERIOD_M1; // Engulfing entry timeframe
 input int    InpSwingStrength          = 3;      // Candles on each side to confirm a swing high/low
 input int    InpSetupMaxAgeBars        = 288;    // Cancel setup after N structure bars (288 x M5 = 1 day)
 input int    InpEntryWindowMin         = 0;      // Minutes after first touch to wait for engulfing (0 = until expiry)
+
+input group "H1 trend filter"
+input bool   InpUseTrendFilter         = true;      // Only buy in an H1 uptrend (HH+HL), sell in a downtrend (LH+LL)
+input ENUM_TIMEFRAMES InpTrendTF       = PERIOD_H1; // Trend timeframe
+input int    InpTrendSwingStrength     = 3;         // H1 candles on each side to confirm a swing
+input int    InpTrendLookback          = 300;       // H1 candles searched for swings
+input bool   InpTrendBreakCancels      = true;      // H1 close beyond the last HL/LH cancels the trend
 
 input group "Risk & exits"
 input double InpRiskPercent            = 1.0;    // Risk per trade (% of balance)
@@ -211,6 +219,7 @@ void CheckEntryCandle()
    datetime t1 = iTime(_Symbol, InpEntryTF, 1);
    if(t1 == 0 || o2 == 0)
       return;
+   int  trend = InpUseTrendFilter ? TrendDirection() : 0;
    bool bullEngulf = (c2 < o2 && c1 > o1 && c1 >= o2 && o1 <= c2);
    bool bearEngulf = (c2 > o2 && c1 < o1 && c1 <= o2 && o1 >= c2);
 
@@ -241,6 +250,8 @@ void CheckEntryCandle()
       bool signal = (d == 1)
                     ? bullEngulf && MathMin(l1, l2) <= setups[i].top && c1 > setups[i].bottom
                     : bearEngulf && MathMax(h1, h2) >= setups[i].bottom && c1 < setups[i].top;
+      if(signal && InpUseTrendFilter && trend != d)
+         continue;                                    // H1 trend disagrees: keep the setup, no trade
       if(signal && CanOpenTrade() && TryTrade(setups[i]))
         {
          RemoveSetup(i);                              // one trade per zone
@@ -282,6 +293,48 @@ bool TryTrade(const Setup &z)
    if(!ok)
       PrintFormat("Order failed: %d %s", trade.ResultRetcode(), trade.ResultRetcodeDescription());
    return ok;
+  }
+
+//+------------------------------------------------------------------+
+//| H1 trend from market structure (same rules as the first EA)      |
+//+------------------------------------------------------------------+
+bool IsTrendSwing(int i, bool high)
+  {
+   double v = high ? iHigh(_Symbol, InpTrendTF, i) : iLow(_Symbol, InpTrendTF, i);
+   for(int k = 1; k <= InpTrendSwingStrength; k++)
+     {
+      double newer = high ? iHigh(_Symbol, InpTrendTF, i - k) : iLow(_Symbol, InpTrendTF, i - k);
+      double older = high ? iHigh(_Symbol, InpTrendTF, i + k) : iLow(_Symbol, InpTrendTF, i + k);
+      if(high  && (newer >= v || older > v)) return false;
+      if(!high && (newer <= v || older < v)) return false;
+     }
+   return true;
+  }
+
+int TrendDirection()
+  {
+   double sh[2], sl[2];
+   int nh = 0, nl = 0;
+   int maxBar = MathMin(InpTrendLookback, iBars(_Symbol, InpTrendTF) - InpTrendSwingStrength - 1);
+   for(int i = InpTrendSwingStrength + 1; i < maxBar && (nh < 2 || nl < 2); i++)
+     {
+      if(nh < 2 && IsTrendSwing(i, true))
+         sh[nh++] = iHigh(_Symbol, InpTrendTF, i);
+      if(nl < 2 && IsTrendSwing(i, false))
+         sl[nl++] = iLow(_Symbol, InpTrendTF, i);
+     }
+   if(nh < 2 || nl < 2)
+      return 0;
+   int t = 0;
+   if(sh[0] > sh[1] && sl[0] > sl[1]) t = 1;          // HH + HL
+   if(sh[0] < sh[1] && sl[0] < sl[1]) t = -1;         // LH + LL
+   if(InpTrendBreakCancels && t != 0)
+     {
+      double c = iClose(_Symbol, InpTrendTF, 1);
+      if((t == 1 && c < sl[0]) || (t == -1 && c > sh[0]))
+         t = 0;
+     }
+   return t;
   }
 
 //+------------------------------------------------------------------+

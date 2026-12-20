@@ -68,6 +68,7 @@ In the Strategy Tester use timeframe **M1** and **Every tick based on real ticks
 | Stop loss | **5 pips** ($0.50) beyond the zone. | `InpSLBufferPips`, `InpPipSize` |
 | 2R minimum | If the new top is less than **2R** away, the signal is skipped and the EA keeps watching for a better engulfing candle lower in the zone. | `InpMinRR` |
 | Cancel | An M5 close through the far side of the zone, or 1 day without a trade. One trade per zone. | `InpSetupMaxAgeBars` |
+| H1 trend filter | Buys only while H1 makes higher highs + higher lows, sells only while it makes lower highs + lower lows (same rules as the first EA). On by default. | `InpUseTrendFilter`, `InpTrendSwingStrength` |
 | Risk | 1% of balance, one open trade at a time. | `InpRiskPercent`, `InpMaxOpenTrades` |
 
-Python version for backtesting: `python -m xauusd_ai.breaker_strategy --start 2025-11-01`.
+Python version for backtesting: `python -m xauusd_ai.breaker_strategy --start 2025-11-01 --h1-filter`.

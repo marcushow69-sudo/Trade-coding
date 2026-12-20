@@ -70,3 +70,11 @@ def test_runs_on_synthetic_data():
     assert r.stats["breaks"] > 0
     if len(r.trades):
         assert (r.trades.planned_rr >= 2).all()
+
+
+def test_h1_filter_only_trades_with_the_trend():
+    m1 = synthetic_xauusd(n_bars=30_000, freq="1min", seed=5)
+    plain = run_breaker_backtest(m1, BreakerConfig())
+    filt = run_breaker_backtest(m1, BreakerConfig(h1_filter=True))
+    assert len(filt.trades) <= len(plain.trades)
+    assert filt.stats["h1_blocked"] > 0

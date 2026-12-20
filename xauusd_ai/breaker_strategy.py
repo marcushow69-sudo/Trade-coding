@@ -29,7 +29,7 @@ import pandas as pd
 
 from .backtest import BacktestConfig, compute_metrics
 from .data import resample
-from .sd_strategy import _daily_equity
+from .sd_strategy import _daily_equity, h1_trend
 
 
 @dataclass
@@ -40,6 +40,9 @@ class BreakerConfig:
     pip: float = 0.10
     sl_buffer_pips: float = 5.0
     min_rr: float = 2.0
+    h1_filter: bool = False             # only buy in an H1 uptrend (HH+HL), sell in a downtrend (LH+LL)
+    h1_swing_strength: int = 3
+    h1_break_cancels: bool = True       # H1 close beyond the last HL/LH cancels the trend
     risk_pct: float = 1.0
     spread: float = 0.30
     commission_per_lot: float = 7.0
@@ -96,6 +99,13 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
     sh = sl_ = None                  # last unbroken swing high / low: (price, m5 index)
     st = dict(breaks=0, armed=0, engulf_signals=0, skipped_low_rr=0, cancelled=0, expired=0)
     k5 = 0                           # next M5 bar to process
+    if cfg.h1_filter:
+        tr = h1_trend(resample(m1, "1h"), cfg.h1_swing_strength, cfg.h1_break_cancels)
+        tr.index = tr.index + pd.Timedelta(hours=1)          # known once the H1 candle closes
+        trend = tr.reindex(m1.index, method="ffill").fillna(0).astype(int).to_numpy()
+    else:
+        trend = None
+    st["h1_blocked"] = 0
 
     def close_pos(px: float, i: int, reason: str):
         nonlocal balance, pos
@@ -201,7 +211,10 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                 if (pending is None and pos is None and is_engulfing(o[i - 1], c[i - 1], o[i], c[i], 1)
                         and min(l[i], l[i - 1]) <= z.top and c[i] > z.bottom):
                     st["engulf_signals"] += 1
-                    pending = (z, i)
+                    if trend is not None and trend[i] != 1:
+                        st["h1_blocked"] += 1
+                    else:
+                        pending = (z, i)
             else:
                 if not z.armed:
                     if h[i] >= z.bottom:
@@ -213,7 +226,10 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                 if (pending is None and pos is None and is_engulfing(o[i - 1], c[i - 1], o[i], c[i], -1)
                         and max(h[i], h[i - 1]) >= z.bottom and c[i] < z.top):
                     st["engulf_signals"] += 1
-                    pending = (z, i)
+                    if trend is not None and trend[i] != -1:
+                        st["h1_blocked"] += 1
+                    else:
+                        pending = (z, i)
 
     if pos is not None:
         close_pos(c[-1] if pos["dir"] == 1 else c[-1] + sp, n - 1, "end")
@@ -249,6 +265,7 @@ def main(argv=None):
     p.add_argument("--spread", type=float, default=0.30)
     p.add_argument("--commission", type=float, default=7.0)
     p.add_argument("--min-rr", type=float, default=2.0)
+    p.add_argument("--h1-filter", action="store_true", help="trade only with the H1 market-structure trend")
     p.add_argument("--entry-window", type=int, default=0, help="minutes after first touch (0 = until expiry)")
     p.add_argument("--out", default="reports/breaker_strategy")
     a = p.parse_args(argv)
@@ -265,7 +282,7 @@ def main(argv=None):
     results, rows = {}, {}
     for label, comm in ((f"with ${a.commission:g}/lot commission", a.commission), ("spread only", 0.0)):
         r = run_breaker_backtest(m1, BreakerConfig(spread=a.spread, commission_per_lot=comm, min_rr=a.min_rr,
-                                                 entry_window_min=a.entry_window))
+                                                 entry_window_min=a.entry_window, h1_filter=a.h1_filter))
         results[label], rows[label] = r, r.metrics
 
     out = Path(a.out)
@@ -280,7 +297,7 @@ def main(argv=None):
     for label, r in results.items():
         ax[0].plot(r.equity.index, r.equity.values, lw=1.4, label=label)
     ax[0].axhline(main_r.cfg.initial_capital, color="grey", lw=0.8, ls="--")
-    ax[0].set_title(f"Breaker zone: M5 break of structure, M1 engulfing entry, target = new top (min {a.min_rr:g}R), 1% risk")
+    ax[0].set_title(("H1 trend + " if a.h1_filter else "") + f"Breaker zone: M5 break of structure, M1 engulfing entry, target = new top (min {a.min_rr:g}R), 1% risk")
     ax[0].set_ylabel("Balance ($)")
     ax[0].legend(frameon=False)
     ax[1].plot(m1.index[::5], m1.close.to_numpy()[::5], color="goldenrod", lw=0.8)
@@ -294,10 +311,10 @@ def main(argv=None):
 
     keys = ["total_return_%", "max_drawdown_%", "sharpe", "trades", "win_rate_%", "profit_factor", "avg_R",
             "avg_planned_rr", "target_exits", "stop_exits", "breaks", "armed", "engulf_signals",
-            "skipped_low_rr", "cancelled", "expired"]
+            "skipped_low_rr", "h1_blocked", "cancelled", "expired"]
     shown = table[[k for k in keys if k in table.columns]].T
     md = [
-        "# Breaker-zone strategy (M5 structure, M1 engulfing): backtest",
+        "# Breaker-zone strategy (" + ("H1 trend filter, " if a.h1_filter else "") + "M5 structure, M1 engulfing): backtest",
         "",
         f"Data: {desc}, {m1.index[0]:%Y-%m-%d} to {m1.index[-1]:%Y-%m-%d}. Spread ${a.spread}/oz. "
         f"Start balance ${main_r.cfg.initial_capital:,.0f}, 1% risk per trade.",
@@ -305,7 +322,9 @@ def main(argv=None):
         "Rules: M5 close beyond the last swing high/low = break of structure; zone = broken level to the "
         "low (high) that started the move; target = the new top (bottom) made after the break; "
         "entry on the first M1 engulfing candle at the zone; stop 5 pips beyond the zone; "
-        f"trade only if reward >= {a.min_rr:g}R; setup cancelled on an M5 close through the zone or after 1 day.",
+        f"trade only if reward >= {a.min_rr:g}R; setup cancelled on an M5 close through the zone or after 1 day."
+        + (" H1 trend filter: buys only while H1 makes HH+HL, sells only while H1 makes LH+LL "
+           "(cancelled by an H1 close beyond the last HL/LH)." if a.h1_filter else ""),
         "",
         shown.to_markdown(),
         "",
