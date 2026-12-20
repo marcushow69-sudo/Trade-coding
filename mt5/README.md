@@ -72,3 +72,34 @@ In the Strategy Tester use timeframe **M1** and **Every tick based on real ticks
 | Risk | 1% of balance, one open trade at a time. | `InpRiskPercent`, `InpMaxOpenTrades` |
 
 Python version for backtesting: `python -m xauusd_ai.breaker_strategy --start 2025-11-01 --h1-filter`.
+
+## Run BreakerEngulfing on a demo account
+
+1. **Open a demo account.** In MT5: **File → Open an Account**, pick your broker, choose **Open a demo account**.
+   Use the same broker you plan to trade with, so spread and server time match.
+2. **Install the EA.** Copy `BreakerEngulfing.mq5` into `MQL5/Experts/` (**File → Open Data Folder**), open it in
+   MetaEditor (F4) and press **Compile** (F7). It should say `0 errors`. If not, send me the error lines.
+3. **Turn on Algo Trading.** Click the **Algo Trading** button on the toolbar (it turns green).
+4. **Open a chart:** XAUUSD (or your broker's gold symbol), timeframe **M1**.
+5. **Attach the EA:** drag `BreakerEngulfing` from **Navigator → Expert Advisors** onto the chart.
+   On the **Common** tab tick **Allow Algo Trading**. On the **Inputs** tab keep the defaults:
+   `InpZoneMode = ZONE_LAST_CANDLE`, `InpUseTrendFilter = true`, `InpRiskPercent = 1`, `InpLog = true`.
+   Press OK. A small hat icon at the top right of the chart means it is running.
+6. **Leave MT5 open.** The EA only trades while MT5 is running and connected. Use a VPS if your computer sleeps.
+
+### Checking the rules
+
+* **Experts tab** (bottom of the Toolbox, Ctrl+T): every step is explained, for example:
+  ```
+  [Breaker] BUY SETUP: M5 candle 2026.05.29 04:20 closed above the swing high 4505.22. Zone 4501.56-4503.31, new top so far 4510.40
+  [Breaker] BUY zone 4501.56-4503.31 touched by M1 candle 05:38. Waiting for an engulfing candle; target 4515.27
+  [Breaker] BUY engulfing M1 candle 05:41 at zone 4501.56-4503.31
+  [Breaker]   TRADE BUY 0.33 lots at 4504.56, stop 4501.06, target 4515.27 (3.07R), risk 1.00% of balance
+  ```
+  You will also see why a signal was skipped (H1 trend, less than 2R, trade already open) and when a zone is cancelled.
+* **On the chart:** blue boxes are buy zones, pink boxes are sell zones, the dashed green line is the target (new top).
+  Boxes disappear when the zone is traded or cancelled.
+* **History tab:** every trade with its entry, stop and target. The order comment shows the planned R.
+
+The EA starts with no zones: it only reacts to candles that close after you attach it.
+Times in the journal are your broker's server time.

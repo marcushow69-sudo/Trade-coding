@@ -57,6 +57,7 @@ input int    InpSessionEndHour         = 24;     // End hour (exclusive); 0-24 =
 input group "Other"
 input ulong  InpMagic                  = 261220; // Magic number
 input bool   InpDraw                   = true;   // Draw zones and targets on the chart
+input bool   InpLog                    = true;   // Explain every step in the Experts journal
 
 struct Setup
   {
@@ -185,7 +186,11 @@ void ProcessStructure()
      {
       bool through = (setups[i].dir == 1 && c1 < setups[i].bottom) || (setups[i].dir == -1 && c1 > setups[i].top);
       if(through || s1 - setups[i].created > maxAge)
+        {
+         Log(StringFormat("%s zone %s-%s cancelled: %s", Side(setups[i].dir), P(setups[i].bottom), P(setups[i].top),
+                          through ? "M5 candle closed through the zone" : "1 day without a trade"));
          RemoveSetup(i);
+        }
      }
   }
 
@@ -229,7 +234,20 @@ void AddSetup(int dir, double top, double bottom, datetime created, double targe
    setups[n].armed = false;
    setups[n].armedAt = 0;
    Draw(setups[n]);
+   Log(StringFormat("%s SETUP: M5 candle %s closed %s the swing %s %s. Zone %s-%s, new %s so far %s",
+                    Side(dir), TimeToString(created, TIME_DATE | TIME_MINUTES), dir == 1 ? "above" : "below",
+                    dir == 1 ? "high" : "low", P(dir == 1 ? swingHigh : swingLow), P(bottom), P(top),
+                    dir == 1 ? "top" : "bottom", P(target)));
   }
+
+void Log(string msg)
+  {
+   if(InpLog)
+      Print("[Breaker] ", msg);
+  }
+
+string Side(int dir) { return dir == 1 ? "BUY" : "SELL"; }
+string P(double v)   { return DoubleToString(v, _Digits); }
 
 void RemoveSetup(int i)
   {
@@ -274,6 +292,8 @@ void CheckEntryCandle()
            {
             setups[i].armed = true;
             setups[i].armedAt = t1;
+            Log(StringFormat("%s zone %s-%s touched by M1 candle %s. Waiting for an engulfing candle; target %s",
+                             Side(d), P(setups[i].bottom), P(setups[i].top), TimeToString(t1, TIME_MINUTES), P(setups[i].target)));
            }
          else
            {
@@ -285,9 +305,20 @@ void CheckEntryCandle()
       bool signal = (d == 1)
                     ? bullEngulf && MathMin(l1, l2) <= setups[i].top && c1 > setups[i].bottom
                     : bearEngulf && MathMax(h1, h2) >= setups[i].bottom && c1 < setups[i].top;
+      if(signal)
+         Log(StringFormat("%s engulfing M1 candle %s at zone %s-%s", Side(d), TimeToString(t1, TIME_MINUTES),
+                          P(setups[i].bottom), P(setups[i].top)));
       if(signal && InpUseTrendFilter && trend != d)
+        {
+         Log(StringFormat("  no trade: H1 trend is %s", trend == 1 ? "UP" : trend == -1 ? "DOWN" : "unclear"));
          continue;                                    // H1 trend disagrees: keep the setup, no trade
-      if(signal && CanOpenTrade() && TryTrade(setups[i]))
+        }
+      if(signal && !CanOpenTrade())
+        {
+         Log("  no trade: a trade is already open, spread too wide, or outside the session");
+         continue;
+        }
+      if(signal && TryTrade(setups[i]))
         {
          RemoveSetup(i);                              // one trade per zone
          if(InpMaxOpenTrades > 0 && CountMyPositions() >= InpMaxOpenTrades)
@@ -309,7 +340,8 @@ bool TryTrade(const Setup &z)
       return false;
    if(reward / risk < InpMinRR)
      {
-      PrintFormat("Skip: new top gives only %.2fR (min %.2fR)", reward / risk, InpMinRR);
+      Log(StringFormat("  no trade: entry %s, stop %s, target %s gives only %.2fR (need %.2fR). Still watching the zone",
+                       P(price), P(sl), P(tp), reward / risk, InpMinRR));
       return false;                                   // keep the setup, wait for a better candle
      }
    double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
@@ -327,6 +359,9 @@ bool TryTrade(const Setup &z)
                  : trade.Sell(lots, _Symbol, 0, sl, tp, comment);
    if(!ok)
       PrintFormat("Order failed: %d %s", trade.ResultRetcode(), trade.ResultRetcodeDescription());
+   else
+      Log(StringFormat("  TRADE %s %.2f lots at %s, stop %s, target %s (%.2fR), risk %.2f%% of balance",
+                       Side(z.dir), lots, P(price), P(sl), P(tp), reward / risk, InpRiskPercent));
    return ok;
   }
 
