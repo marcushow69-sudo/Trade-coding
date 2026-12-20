@@ -45,7 +45,7 @@ def test_engulfing_definition():
 
 def test_long_trade_from_breaker_zone():
     after = [(2011.5, 2020, 2011, 2019), (2019, 2046, 2018, 2045)]
-    r = run_breaker_backtest(_frame(2045, TOUCH_AND_ENGULF, after), BreakerConfig(commission_per_lot=0))
+    r = run_breaker_backtest(_frame(2045, TOUCH_AND_ENGULF, after), BreakerConfig(commission_per_lot=0, zone_mode="range"))
     assert len(r.trades) == 1
     t = r.trades.iloc[0]
     assert t.direction == 1
@@ -59,7 +59,7 @@ def test_long_trade_from_breaker_zone():
 
 def test_skips_when_new_top_gives_less_than_2r():
     after = [(2011.5, 2020, 2011, 2019), (2019, 2031, 2018, 2030)]
-    r = run_breaker_backtest(_frame(2030, TOUCH_AND_ENGULF, after), BreakerConfig())
+    r = run_breaker_backtest(_frame(2030, TOUCH_AND_ENGULF, after), BreakerConfig(zone_mode="range"))
     assert r.trades.empty
     assert r.stats["skipped_low_rr"] == 1
 
@@ -78,3 +78,16 @@ def test_h1_filter_only_trades_with_the_trend():
     filt = run_breaker_backtest(m1, BreakerConfig(h1_filter=True))
     assert len(filt.trades) <= len(plain.trades)
     assert filt.stats["h1_blocked"] > 0
+
+
+def test_candle_zone_uses_last_red_candle_before_the_break():
+    # bar 7 (2004/2005/2000/2002) is the last red M5 candle before the break -> zone 2000-2005
+    touch = [(2006.0, 2006.2, 2004.5, 2004.6), (2004.5, 2006.6, 2004.4, 2006.5)]
+    after = [(2006.5, 2020, 2006, 2019), (2019, 2046, 2018, 2045)]
+    r = run_breaker_backtest(_frame(2045, touch, after), BreakerConfig(commission_per_lot=0))
+    assert len(r.trades) == 1
+    t = r.trades.iloc[0]
+    assert t.zone_top == 2005 and t.zone_bottom == 2000
+    assert np.isclose(t.stop, 1999.5)
+    assert np.isclose(t.entry_price, 2006.8)
+    assert t.exit_reason == "target"

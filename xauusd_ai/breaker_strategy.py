@@ -40,6 +40,7 @@ class BreakerConfig:
     pip: float = 0.10
     sl_buffer_pips: float = 5.0
     min_rr: float = 2.0
+    zone_mode: str = "candle"          # candle = last opposite candle before the break (wick to wick); range = broken level to the low of the move
     h1_filter: bool = False             # only buy in an H1 uptrend (HH+HL), sell in a downtrend (LH+LL)
     h1_swing_strength: int = 3
     h1_break_cancels: bool = True       # H1 close beyond the last HL/LH cancels the trend
@@ -61,6 +62,8 @@ class _Setup:
     target: float         # running extreme since the break ("new top")
     armed: bool = False
     armed_at: int = -1    # M1 index of the first touch
+    base: int = -1        # M5 index of the zone candle (candle mode)
+    level: float = np.nan # the swing high/low that was broken
 
 
 @dataclass
@@ -77,6 +80,20 @@ def is_engulfing(o1, c1, o0, c0, d: int) -> bool:
     if d == 1:
         return c1 < o1 and c0 > o0 and c0 >= o1 and o0 <= c1
     return c1 > o1 and c0 < o0 and c0 <= o1 and o0 >= c1
+
+
+def _last_opposite_candle(O, C, X, swing_idx, k, d, extra=10):
+    """Last red candle (d=1) / green candle (d=-1) before the breaking candle ``k``.
+
+    Searched back from k-1 to the extreme of the move (lowest low for buys), then up to
+    ``extra`` candles further back if the move itself had no opposite candle.
+    """
+    seg = X[swing_idx:k + 1]
+    ext = swing_idx + (int(np.argmin(seg)) if d == 1 else int(np.argmax(seg)))
+    for j in range(k - 1, max(ext - extra, 0) - 1, -1):
+        if (d == 1 and C[j] < O[j]) or (d == -1 and C[j] > O[j]):
+            return j
+    return None
 
 
 def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> BreakerResult:
@@ -112,7 +129,7 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
         p = pos
         pnl = (px - p["entry"]) * p["dir"] * p["lots"] * cfg.contract_size - cfg.commission_per_lot * p["lots"]
         balance += pnl
-        trades.append(dict(direction=p["dir"], zone_time=p["zone_time"], signal_time=p["signal_time"], entry_time=p["time"],
+        trades.append(dict(direction=p["dir"], zone_time=p["zone_time"], zone_candle=p["zone_candle"], broken_level=round(p["broken_level"], 3), signal_time=p["signal_time"], entry_time=p["time"],
                            entry_price=round(p["entry"], 3), stop=round(p["sl"], 3), target=round(p["tp"], 3),
                            planned_rr=round(p["rr"], 2), zone_top=round(p["top"], 3),
                            zone_bottom=round(p["bottom"], 3), lots=p["lots"], exit_time=t[i],
@@ -143,7 +160,9 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     if lots >= cfg.min_lots:
                         pos = dict(dir=d, entry=entry, sl=stop, tp=tp, risk=risk, rr=rr, lots=lots, time=t[i],
                                    signal_time=t[sig_i], top=z.top, bottom=z.bottom,
-                                   zone_time=m5.index[z.created])
+                                   zone_time=m5.index[z.created],
+                                   zone_candle=m5.index[z.base] if z.base >= 0 else pd.NaT,
+                                   broken_level=z.level)
                         setups.remove(z)                 # one trade per zone
 
         # ---- B) manage the open position on this bar (stop first)
@@ -172,14 +191,22 @@ def run_breaker_backtest(m1: pd.DataFrame, cfg: BreakerConfig | None = None) -> 
                     sl_ = (L5[j], j)
             # break of structure
             if sh is not None and C5[k] > sh[0]:
-                bottom = L5[sh[1]:k + 1].min()
-                setups.append(_Setup(1, sh[0], bottom, k, H5[k]))
                 st["breaks"] += 1
+                if cfg.zone_mode == "range":
+                    setups.append(_Setup(1, sh[0], L5[sh[1]:k + 1].min(), k, H5[k], level=sh[0]))
+                else:
+                    j = _last_opposite_candle(O5, C5, L5, sh[1], k, 1)
+                    if j is not None:
+                        setups.append(_Setup(1, H5[j], L5[j], k, H5[k], base=j, level=sh[0]))
                 sh = None
             if sl_ is not None and C5[k] < sl_[0]:
-                top = H5[sl_[1]:k + 1].max()
-                setups.append(_Setup(-1, top, sl_[0], k, L5[k]))
                 st["breaks"] += 1
+                if cfg.zone_mode == "range":
+                    setups.append(_Setup(-1, H5[sl_[1]:k + 1].max(), sl_[0], k, L5[k], level=sl_[0]))
+                else:
+                    j = _last_opposite_candle(O5, C5, H5, sl_[1], k, -1)
+                    if j is not None:
+                        setups.append(_Setup(-1, H5[j], L5[j], k, L5[k], base=j, level=sl_[0]))
                 sl_ = None
             # cancel / expire on M5 closes
             keep = []
@@ -265,6 +292,8 @@ def main(argv=None):
     p.add_argument("--spread", type=float, default=0.30)
     p.add_argument("--commission", type=float, default=7.0)
     p.add_argument("--min-rr", type=float, default=2.0)
+    p.add_argument("--zone", choices=["candle", "range"], default="candle",
+                   help="candle = last red (buys) / green (sells) candle before the break; range = broken level to the low")
     p.add_argument("--h1-filter", action="store_true", help="trade only with the H1 market-structure trend")
     p.add_argument("--entry-window", type=int, default=0, help="minutes after first touch (0 = until expiry)")
     p.add_argument("--out", default="reports/breaker_strategy")
@@ -282,7 +311,8 @@ def main(argv=None):
     results, rows = {}, {}
     for label, comm in ((f"with ${a.commission:g}/lot commission", a.commission), ("spread only", 0.0)):
         r = run_breaker_backtest(m1, BreakerConfig(spread=a.spread, commission_per_lot=comm, min_rr=a.min_rr,
-                                                 entry_window_min=a.entry_window, h1_filter=a.h1_filter))
+                                                 entry_window_min=a.entry_window, h1_filter=a.h1_filter,
+                                                 zone_mode=a.zone))
         results[label], rows[label] = r, r.metrics
 
     out = Path(a.out)
@@ -319,8 +349,8 @@ def main(argv=None):
         f"Data: {desc}, {m1.index[0]:%Y-%m-%d} to {m1.index[-1]:%Y-%m-%d}. Spread ${a.spread}/oz. "
         f"Start balance ${main_r.cfg.initial_capital:,.0f}, 1% risk per trade.",
         "",
-        "Rules: M5 close beyond the last swing high/low = break of structure; zone = broken level to the "
-        "low (high) that started the move; target = the new top (bottom) made after the break; "
+        "Rules: M5 close beyond the last swing high/low = break of structure; zone = " + ("the last red (buys) / green (sells) M5 candle before the break, wick to wick" if a.zone == "candle" else "broken level to the low (high) that started the move") + ";"
+        " target = the new top (bottom) made after the break; "
         "entry on the first M1 engulfing candle at the zone; stop 5 pips beyond the zone; "
         f"trade only if reward >= {a.min_rr:g}R; setup cancelled on an M5 close through the zone or after 1 day."
         + (" H1 trend filter: buys only while H1 makes HH+HL, sells only while H1 makes LH+LL "

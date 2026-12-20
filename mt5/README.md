@@ -62,10 +62,10 @@ In the Strategy Tester use timeframe **M1** and **Every tick based on real ticks
 | Step | What the EA does | Setting |
 |---|---|---|
 | Break of structure | An M5 candle **closes** above the last M5 swing high (3 candles each side), or below the last swing low for sells. | `InpSwingStrength` |
-| Breaker zone | From the broken swing high (top) down to the lowest low between that swing and the breaking candle (bottom). | – |
+| Zone | **The last red M5 candle before the breaking candle**, wick to wick (last green candle for sells). Set `InpZoneMode = ZONE_BREAKER_RANGE` for the wider zone: broken swing high down to the low of the move. | `InpZoneMode` |
 | New top | The highest high price makes after the break, before it pulls back to the zone. This is the take profit. | – |
 | Entry | After price touches the zone top, the first **M1 bullish engulfing** candle at the zone (body engulfs the previous red body). Bearish engulfing for sells. | `InpEntryWindowMin` |
-| Stop loss | **5 pips** ($0.50) beyond the zone. | `InpSLBufferPips`, `InpPipSize` |
+| Stop loss | **5 pips** ($0.50) beyond the zone (below the red candle's low for buys). | `InpSLBufferPips`, `InpPipSize` |
 | 2R minimum | If the new top is less than **2R** away, the signal is skipped and the EA keeps watching for a better engulfing candle lower in the zone. | `InpMinRR` |
 | Cancel | An M5 close through the far side of the zone, or 1 day without a trade. One trade per zone. | `InpSetupMaxAgeBars` |
 | H1 trend filter | Buys only while H1 makes higher highs + higher lows, sells only while it makes lower highs + lower lows (same rules as the first EA). On by default. | `InpUseTrendFilter`, `InpTrendSwingStrength` |

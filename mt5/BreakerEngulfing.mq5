@@ -4,8 +4,8 @@
 //|                                                                  |
 //| BUY (SELL is the mirror image)                                   |
 //| 1. An M5 candle CLOSES above the last confirmed M5 swing high.   |
-//| 2. Breaker zone = broken swing high (top) down to the lowest low |
-//|    between that swing high and the breaking candle (bottom).     |
+//| 2. Zone = the last RED M5 candle before the breaking candle,     |
+//|    wick to wick (InpZoneMode can switch to the wider range).     |
 //| 3. The highest high after the break is the "new top" = target.   |
 //| 4. Price pulls back and touches the top of the zone.             |
 //| 5. Enter on the first M1 bullish engulfing candle at the zone.   |
@@ -28,6 +28,10 @@ input group "Structure (M5)"
 input ENUM_TIMEFRAMES InpStructureTF   = PERIOD_M5; // Structure / zone timeframe
 input ENUM_TIMEFRAMES InpEntryTF       = PERIOD_M1; // Engulfing entry timeframe
 input int    InpSwingStrength          = 3;      // Candles on each side to confirm a swing high/low
+enum ZONE_MODE { ZONE_LAST_CANDLE = 0, // Last red (buy) / green (sell) candle before the break
+                ZONE_BREAKER_RANGE = 1 // Broken level down to the low of the move
+              };
+input ZONE_MODE InpZoneMode            = ZONE_LAST_CANDLE; // How the zone is drawn
 input int    InpSetupMaxAgeBars        = 288;    // Cancel setup after N structure bars (288 x M5 = 1 day)
 input int    InpEntryWindowMin         = 0;      // Minutes after first touch to wait for engulfing (0 = until expiry)
 
@@ -144,7 +148,16 @@ void ProcessStructure()
       int sh = iBarShift(_Symbol, InpStructureTF, swingHighTime);
       int lo = iLowest(_Symbol, InpStructureTF, MODE_LOW, sh, 1);
       if(sh >= 1 && lo >= 0)
-         AddSetup(1, swingHigh, iLow(_Symbol, InpStructureTF, lo), s1, iHigh(_Symbol, InpStructureTF, 1));
+        {
+         if(InpZoneMode == ZONE_BREAKER_RANGE)
+            AddSetup(1, swingHigh, iLow(_Symbol, InpStructureTF, lo), s1, iHigh(_Symbol, InpStructureTF, 1));
+         else
+           {
+            int b = LastOppositeCandle(lo, 1);
+            if(b > 0)
+               AddSetup(1, iHigh(_Symbol, InpStructureTF, b), iLow(_Symbol, InpStructureTF, b), s1, iHigh(_Symbol, InpStructureTF, 1));
+           }
+        }
       swingHigh = 0;
      }
    // bearish break of structure
@@ -153,7 +166,16 @@ void ProcessStructure()
       int sl = iBarShift(_Symbol, InpStructureTF, swingLowTime);
       int hi = iHighest(_Symbol, InpStructureTF, MODE_HIGH, sl, 1);
       if(sl >= 1 && hi >= 0)
-         AddSetup(-1, iHigh(_Symbol, InpStructureTF, hi), swingLow, s1, iLow(_Symbol, InpStructureTF, 1));
+        {
+         if(InpZoneMode == ZONE_BREAKER_RANGE)
+            AddSetup(-1, iHigh(_Symbol, InpStructureTF, hi), swingLow, s1, iLow(_Symbol, InpStructureTF, 1));
+         else
+           {
+            int b = LastOppositeCandle(hi, -1);
+            if(b > 0)
+               AddSetup(-1, iHigh(_Symbol, InpStructureTF, b), iLow(_Symbol, InpStructureTF, b), s1, iLow(_Symbol, InpStructureTF, 1));
+           }
+        }
       swingLow = 0;
      }
 
@@ -165,6 +187,19 @@ void ProcessStructure()
       if(through || s1 - setups[i].created > maxAge)
          RemoveSetup(i);
      }
+  }
+
+// Last red candle (buys) / green candle (sells) before the breaking candle (shift 1),
+// searched back to the extreme of the move and up to 10 candles further.
+int LastOppositeCandle(int extremeShift, int dir)
+  {
+   for(int j = 2; j <= extremeShift + 10; j++)
+     {
+      double o = iOpen(_Symbol, InpStructureTF, j), c = iClose(_Symbol, InpStructureTF, j);
+      if((dir == 1 && c < o) || (dir == -1 && c > o))
+         return j;
+     }
+   return -1;
   }
 
 bool IsSwing(int j, bool high)
